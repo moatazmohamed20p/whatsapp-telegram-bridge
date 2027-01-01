@@ -30,7 +30,8 @@ const proxyUrl =
   process.env.HTTP_PROXY ||
   process.env.http_proxy;
 
-const bot = new TelegramBot(TG_TOKEN, { polling: true });
+// إيقاف polling مؤقتاً لمنع تعارض 409 عند إعادة التشغيل
+const bot = new TelegramBot(TG_TOKEN, { polling: false });
 const logger = pino({ level: 'silent' });
 
 let sock = null;
@@ -152,6 +153,8 @@ bot.onText(/^\.عرض$/, async (msg) => {
 });
 
 bot.on('polling_error', (error) => {
+  // تجاهل أخطاء 409 بصمت لتجنب إغراق السجلات
+  if (error.code === 'ETELEGRAM' && error.message.includes('409')) return;
   console.error('Telegram polling error:', error.message);
 });
 
@@ -185,7 +188,8 @@ async function start() {
     version: waVersion,
     autoConnect: false,
     logger,
-    browser: Browsers.androidPhone('Chrome'),
+    // استخدام android بدلاً من androidPhone المتوفرة في الفروع المعدلة فقط
+    browser: Browsers.android('13'),
     connectTimeoutMs: 60_000,
     keepAliveIntervalMs: 25_000,
     markOnlineOnConnect: false,
