@@ -1,4 +1,7 @@
 node_modules/
 auth/
+auth_android/
 .env
 *.log
+qr.png
+*.sqlite.db
