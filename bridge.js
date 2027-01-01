@@ -35,6 +35,7 @@ const logger = pino({ level: 'silent' });
 let sock = null;
 let waState = 'starting';
 let pairingRequested = false;
+let pairingTimer = null;
 let reconnectTimer = null;
 let lastPairingCode = null;
 let connectedAt = null;
@@ -91,10 +92,6 @@ bot.onText(/^\/(start|help)(?:@\w+)?$/, async (msg) => {
       '',
       'للرد على رسالة واتساب (عرض لمرة واحدة):',
       'اعمل reply على الرسالة في تيليجرام واكتب .عرض',
-      '',
-      'للسبام:',
-      'اكتب .ارسال ثم أي كلمة ثم عدد',
-      'مثال: .ارسال hi 50',
     ].join('\n'),
   ).catch(() => {});
 });
@@ -128,7 +125,7 @@ bot.onText(/^\.عرض$/, async (msg) => {
   const stored = viewOnceStore.get(key);
 
   if (!stored) {
-    await sendText('مفيش عرض محفوظ لهذه الرسالة. ممكن تكون قديمة أو انتهت صلاحيتها.').catch(() => {});
+    await sendText('مفيش عرض محفوظ لهذه الرسالة.').catch(() => {});
     return;
   }
 
@@ -151,47 +148,6 @@ bot.onText(/^\.عرض$/, async (msg) => {
     console.error('View once resend failed:', error.message);
     await sendText(`فشل إعادة إرسال العرض: ${error.message}`).catch(() => {});
   }
-});
-
-bot.onText(/^\.ارسال\s+([\s\S]+?)\s+(\d+)$/, async (msg, match) => {
-  if (String(msg.chat.id) !== TG_CHAT_ID) return;
-
-  const text = match[1].trim();
-  const count = parseInt(match[2], 10);
-
-  if (!text || !Number.isFinite(count) || count < 1 || count > 500) {
-    await sendText('الصيغة: .ارسال <النص> <العدد> (العدد بين 1 و 500)').catch(() => {});
-    return;
-  }
-
-  if (!sock || waState !== 'connected') {
-    await sendText('واتساب مش متصل، مش هقدر أبعت.').catch(() => {});
-    return;
-  }
-
-  const lastEntry = [...viewOnceStore.values()].pop();
-  const targetJid = lastEntry?.jid;
-
-  if (!targetJid) {
-    await sendText('مش عارف أبعت لمين. لازم يكون فيه رسالة واتساب وصلت قبل كده عشان أعرف المحادثة.').catch(() => {});
-    return;
-  }
-
-  await sendText(`هبدأ أبعت ${count} رسالة...`).catch(() => {});
-
-  for (let i = 0; i < count; i++) {
-    try {
-      await sock.sendMessage(targetJid, { text });
-      forwardedCount += 1;
-      await new Promise((r) => setTimeout(r, 300));
-    } catch (error) {
-      console.error(`Send ${i + 1}/${count} failed:`, error.message);
-      await sendText(`فشل عند الرسالة ${i + 1}: ${error.message}`).catch(() => {});
-      break;
-    }
-  }
-
-  await sendText(`تم إرسال ${count} رسالة إلى ${targetJid}.`).catch(() => {});
 });
 
 bot.on('polling_error', (error) => {
@@ -242,15 +198,19 @@ async function start() {
       if (WA_PHONE) {
         if (!pairingRequested) {
           pairingRequested = true;
-          try {
-            const code = await sock.requestPairingCode(WA_PHONE);
-            lastPairingCode = code;
-            console.log(`PAIRING_CODE=${code}`);
-            await sendPairingCode(code).catch(() => {});
-          } catch (error) {
-            pairingRequested = false;
-            console.error('Pairing code request failed:', error.message);
-          }
+          if (pairingTimer) clearTimeout(pairingTimer);
+          pairingTimer = setTimeout(async () => {
+            pairingTimer = null;
+            try {
+              const code = await sock.requestPairingCode(WA_PHONE);
+              lastPairingCode = code;
+              console.log(`PAIRING_CODE=${code}`);
+              await sendPairingCode(code).catch(() => {});
+            } catch (error) {
+              pairingRequested = false;
+              console.error('Pairing code request failed:', error.message);
+            }
+          }, 2500);
         }
       } else {
         await QRCode.toFile('./qr.png', qr, { width: 720, margin: 2 });
@@ -262,6 +222,10 @@ async function start() {
       waState = 'connected';
       connectedAt = new Date();
       pairingRequested = false;
+      if (pairingTimer) {
+        clearTimeout(pairingTimer);
+        pairingTimer = null;
+      }
       lastPairingCode = null;
       console.log('CONNECTED');
       await sendText('تم ربط واتساب بنجاح. الرسائل العادية هتوصل هنا.').catch(() => {});
@@ -271,6 +235,10 @@ async function start() {
       const statusCode = lastDisconnect?.error?.output?.statusCode;
       console.log(`DISCONNECTED status=${statusCode || 'unknown'}`);
       pairingRequested = false;
+      if (pairingTimer) {
+        clearTimeout(pairingTimer);
+        pairingTimer = null;
+      }
 
       if (statusCode === DisconnectReason.loggedOut) {
         waState = 'logged_out';
