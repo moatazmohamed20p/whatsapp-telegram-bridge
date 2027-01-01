@@ -52,9 +52,7 @@ async function sendText(text, options = {}) {
 async function sendPairingCode(code) {
   await sendText(
     [
-      'كود ربط واتساب، اضغط عليه للنسخ:',
-      '',
-      `\`${code}\``,
+      `كود ربط واتساب، اضغط عليه للنسخ: \`${code}\``,
       '',
       'واتساب > الأجهزة المرتبطة > ربط جهاز > الربط برقم الهاتف بدلًا من ذلك',
     ].join('\n'),
