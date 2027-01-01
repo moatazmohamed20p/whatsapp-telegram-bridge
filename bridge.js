@@ -4,6 +4,7 @@ import makeWASocket, {
   downloadMediaMessage,
   getContentType,
   useMultiFileAuthState,
+  fetchLatestBaileysVersion,
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
 import TelegramBot from 'node-telegram-bot-api';
@@ -90,8 +91,8 @@ bot.onText(/^\/(start|help)(?:@\w+)?$/, async (msg) => {
       '',
       'الرسائل العادية اللي توصل واتساب هتتبعت هنا.',
       '',
-      'للرد على رسالة واتساب (عرض لمرة واحدة):',
-      'اعمل reply على الرسالة في تيليجرام واكتب .عرض',
+      'للرد على رسالة عرض لمرة واحدة في واتساب:',
+      'اعمل reply على رسالة الصورة/الفيديو في تيليجرام واكتب .عرض',
     ].join('\n'),
   ).catch(() => {});
 });
@@ -171,8 +172,17 @@ async function start() {
   fs.mkdirSync(AUTH_DIR, { recursive: true, mode: 0o700 });
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
 
+  let waVersion = undefined;
+  try {
+    const result = await fetchLatestBaileysVersion();
+    if (result && result.version) waVersion = result.version;
+  } catch (e) {
+    console.error('Version fetch failed, using default:', e.message);
+  }
+
   sock = makeWASocket({
     auth: state,
+    version: waVersion,
     autoConnect: false,
     logger,
     browser: Browsers.androidPhone('Chrome'),
