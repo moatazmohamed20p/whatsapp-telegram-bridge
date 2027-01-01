@@ -30,7 +30,6 @@ const proxyUrl =
   process.env.HTTP_PROXY ||
   process.env.http_proxy;
 
-// إيقاف polling مؤقتاً لمنع تعارض 409 عند إعادة التشغيل
 const bot = new TelegramBot(TG_TOKEN, { polling: false });
 const logger = pino({ level: 'silent' });
 
@@ -42,6 +41,9 @@ let reconnectTimer = null;
 let lastPairingCode = null;
 let connectedAt = null;
 let forwardedCount = 0;
+let lastPairingAttempt = 0;
+let pairingBackoffMs = 0;
+let telegramPolling = false;
 
 const viewOnceStore = new Map();
 
@@ -153,7 +155,6 @@ bot.onText(/^\.عرض$/, async (msg) => {
 });
 
 bot.on('polling_error', (error) => {
-  // تجاهل أخطاء 409 بصمت لتجنب إغراق السجلات
   if (error.code === 'ETELEGRAM' && error.message.includes('409')) return;
   console.error('Telegram polling error:', error.message);
 });
@@ -188,8 +189,7 @@ async function start() {
     version: waVersion,
     autoConnect: false,
     logger,
-    // استخدام android بدلاً من androidPhone المتوفرة في الفروع المعدلة فقط
-    browser: Browsers.android('13'),
+    browser: ['Ubuntu', 'Chrome', '20.0.04'],
     connectTimeoutMs: 60_000,
     keepAliveIntervalMs: 25_000,
     markOnlineOnConnect: false,
@@ -213,18 +213,30 @@ async function start() {
         if (!pairingRequested) {
           pairingRequested = true;
           if (pairingTimer) clearTimeout(pairingTimer);
+          const now = Date.now();
+          const wait = Math.max(2500, pairingBackoffMs - (now - lastPairingAttempt));
           pairingTimer = setTimeout(async () => {
             pairingTimer = null;
+            lastPairingAttempt = Date.now();
             try {
               const code = await sock.requestPairingCode(WA_PHONE);
               lastPairingCode = code;
+              pairingBackoffMs = 0;
               console.log(`PAIRING_CODE=${code}`);
               await sendPairingCode(code).catch(() => {});
             } catch (error) {
               pairingRequested = false;
-              console.error('Pairing code request failed:', error.message);
+              const msg = error.message || '';
+              if (msg.includes('rate-overlimit')) {
+                pairingBackoffMs = 60_000;
+              } else if (msg.includes('bad-request')) {
+                pairingBackoffMs = 15_000;
+              } else {
+                pairingBackoffMs = 5_000;
+              }
+              console.error('Pairing code request failed:', msg);
             }
-          }, 2500);
+          }, wait);
         }
       } else {
         await QRCode.toFile('./qr.png', qr, { width: 720, margin: 2 });
@@ -241,6 +253,7 @@ async function start() {
         pairingTimer = null;
       }
       lastPairingCode = null;
+      pairingBackoffMs = 0;
       console.log('CONNECTED');
       await sendText('تم ربط واتساب بنجاح. الرسائل العادية هتوصل هنا.').catch(() => {});
     }
