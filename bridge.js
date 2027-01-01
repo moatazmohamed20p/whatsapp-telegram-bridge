@@ -14,20 +14,31 @@ import http from 'node:http';
 import fs from 'node:fs';
 
 const TG_TOKEN = process.env.TG_TOKEN || process.env.TELEGRAM_BOT_TOKEN;
-const TG_CHAT_ID = process.env.TG_CHAT_ID;
+const TG_CHAT_ID = String(process.env.TG_CHAT_ID || '');
 const WA_PHONE = (process.env.WA_PHONE || '').replace(/\D/g, '');
+const AUTH_DIR = process.env.AUTH_DIR || './auth';
 
 if (!TG_TOKEN || !TG_CHAT_ID) {
   console.error('Missing environment variables: TG_TOKEN / TG_CHAT_ID');
   process.exit(1);
 }
 
-const AUTH_DIR = process.env.AUTH_DIR || './auth';
-const proxyUrl = process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy;
-const bot = new TelegramBot(TG_TOKEN, { polling: false });
+const proxyUrl =
+  process.env.HTTPS_PROXY ||
+  process.env.https_proxy ||
+  process.env.HTTP_PROXY ||
+  process.env.http_proxy;
+
+const bot = new TelegramBot(TG_TOKEN, { polling: true });
 const logger = pino({ level: 'silent' });
+
+let sock = null;
+let waState = 'starting';
 let pairingRequested = false;
 let reconnectTimer = null;
+let lastPairingCode = null;
+let connectedAt = null;
+let forwardedCount = 0;
 
 const truncate = (value, max) =>
   value.length > max ? `${value.slice(0, max - 1)}…` : value;
@@ -38,22 +49,75 @@ async function sendText(text) {
   }
 }
 
+function statusText() {
+  const lines = [
+    'حالة جسر واتساب',
+    `الحالة: ${waState}`,
+    `الرقم: ${WA_PHONE || 'غير محدد'}`,
+    `رسائل اتبعتت: ${forwardedCount}`,
+  ];
+  if (connectedAt) lines.push(`متصل من: ${connectedAt.toLocaleString('ar-EG')}`);
+  if (lastPairingCode && waState !== 'connected') {
+    lines.push(`آخر كود ربط: ${lastPairingCode}`);
+  }
+  return lines.join('\n');
+}
+
+bot.onText(/^\/(start|help)(?:@\w+)?$/, async (msg) => {
+  if (String(msg.chat.id) !== TG_CHAT_ID) return;
+  await sendText(
+    [
+      'جسر واتساب إلى Telegram شغال.',
+      '',
+      '/status - حالة الاتصال',
+      '/pair - عرض آخر كود ربط',
+      '/help - المساعدة',
+      '',
+      'الرسائل العادية اللي توصل واتساب هتتبعت هنا.',
+    ].join('\n'),
+  ).catch(() => {});
+});
+
+bot.onText(/^\/status(?:@\w+)?$/, async (msg) => {
+  if (String(msg.chat.id) !== TG_CHAT_ID) return;
+  await sendText(statusText()).catch(() => {});
+});
+
+bot.onText(/^\/pair(?:@\w+)?$/, async (msg) => {
+  if (String(msg.chat.id) !== TG_CHAT_ID) return;
+  if (waState === 'connected') {
+    await sendText('واتساب متصل بالفعل.').catch(() => {});
+  } else if (lastPairingCode) {
+    await sendText(
+      `كود ربط واتساب: ${lastPairingCode}\n\nواتساب > الأجهزة المرتبطة > ربط جهاز > الربط برقم الهاتف بدلًا من ذلك`,
+    ).catch(() => {});
+  } else {
+    await sendText('لسه مفيش كود ربط جاهز. استنى ثواني وجرّب /status.').catch(() => {});
+  }
+});
+
+bot.on('polling_error', (error) => {
+  console.error('Telegram polling error:', error.message);
+});
+
 function scheduleReconnect(delay = 5000) {
   if (reconnectTimer) return;
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null;
     start().catch((error) => {
       console.error('Restart failed:', error.message);
+      waState = 'restart_failed';
       scheduleReconnect(10000);
     });
   }, delay);
 }
 
 async function start() {
+  waState = 'connecting';
   fs.mkdirSync(AUTH_DIR, { recursive: true, mode: 0o700 });
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
 
-  const sock = makeWASocket({
+  sock = makeWASocket({
     auth: state,
     autoConnect: false,
     logger,
@@ -76,13 +140,17 @@ async function start() {
     const { connection, lastDisconnect, qr } = update;
 
     if (qr && !sock.authState.creds.registered) {
+      waState = 'waiting_pairing';
       if (WA_PHONE) {
         if (!pairingRequested) {
           pairingRequested = true;
           try {
             const code = await sock.requestPairingCode(WA_PHONE);
+            lastPairingCode = code;
             console.log(`PAIRING_CODE=${code}`);
-            console.log('Enter it in WhatsApp > Linked devices > Link with phone number instead.');
+            await sendText(
+              `كود ربط واتساب: ${code}\n\nواتساب > الأجهزة المرتبطة > ربط جهاز > الربط برقم الهاتف بدلًا من ذلك`,
+            ).catch(() => {});
           } catch (error) {
             pairingRequested = false;
             console.error('Pairing code request failed:', error.message);
@@ -95,21 +163,33 @@ async function start() {
     }
 
     if (connection === 'open') {
+      waState = 'connected';
+      connectedAt = new Date();
       pairingRequested = false;
+      lastPairingCode = null;
       console.log('CONNECTED');
-      await sendText('WhatsApp bridge connected.').catch(() => {});
+      await sendText('تم ربط واتساب بنجاح. الرسائل العادية هتوصل هنا.').catch(() => {});
     }
 
     if (connection === 'close') {
       const statusCode = lastDisconnect?.error?.output?.statusCode;
       console.log(`DISCONNECTED status=${statusCode || 'unknown'}`);
       pairingRequested = false;
+
       if (statusCode === DisconnectReason.loggedOut) {
-        console.error('Logged out. Remove ./auth only if you intentionally want to link again.');
-        process.exit(2);
+        waState = 'logged_out';
+        console.error('Logged out. A fresh pairing is required.');
+        await sendText('واتساب فصل الربط. محتاج كود ربط جديد بعد إعادة تشغيل الخدمة.').catch(() => {});
+        return;
       }
-      // autoConnect:false lets Baileys reconnect this socket itself,
-      // including the restartRequired close right after pairing.
+
+      if (statusCode === DisconnectReason.restartRequired) {
+        waState = 'restarting';
+        return;
+      }
+
+      waState = 'disconnected';
+      scheduleReconnect(5000);
     }
   });
 
@@ -133,26 +213,50 @@ async function start() {
         continue;
       }
 
-      const sender = message.pushName || message.key.participant || message.key.remoteJid || 'Unknown';
+      const sender =
+        message.pushName ||
+        message.key.participant ||
+        message.key.remoteJid ||
+        'Unknown';
       const timestamp = Number(message.messageTimestamp || 0) * 1000;
       const header = [
-        `From: ${sender}`,
-        `Type: ${messageType}`,
-        `Time: ${new Date(timestamp || Date.now()).toLocaleString('ar-EG')}`,
+        `من: ${sender}`,
+        `النوع: ${messageType}`,
+        `الوقت: ${new Date(timestamp || Date.now()).toLocaleString('ar-EG')}`,
       ].join('\n');
 
       try {
         if (messageType === 'conversation') {
           await sendText(`${header}\n\n${message.message.conversation || ''}`);
+          forwardedCount += 1;
           continue;
         }
 
         if (messageType === 'extendedTextMessage') {
-          await sendText(`${header}\n\n${message.message.extendedTextMessage?.text || ''}`);
+          await sendText(
+            `${header}\n\n${message.message.extendedTextMessage?.text || ''}`,
+          );
+          forwardedCount += 1;
           continue;
         }
 
-        if (!['imageMessage', 'videoMessage', 'audioMessage', 'documentMessage'].includes(messageType)) {
+        if (messageType === 'locationMessage') {
+          const loc = message.message.locationMessage;
+          await bot.sendLocation(TG_CHAT_ID, loc.degreesLatitude, loc.degreesLongitude);
+          await sendText(header);
+          forwardedCount += 1;
+          continue;
+        }
+
+        if (
+          ![
+            'imageMessage',
+            'videoMessage',
+            'audioMessage',
+            'documentMessage',
+            'stickerMessage',
+          ].includes(messageType)
+        ) {
           continue;
         }
 
@@ -174,14 +278,21 @@ async function start() {
           await bot.sendVideo(TG_CHAT_ID, buffer, { caption });
         } else if (messageType === 'audioMessage') {
           await bot.sendAudio(TG_CHAT_ID, buffer, { caption });
+        } else if (messageType === 'stickerMessage') {
+          await bot.sendSticker(TG_CHAT_ID, buffer);
+          await sendText(header);
         } else {
           await bot.sendDocument(
             TG_CHAT_ID,
             buffer,
             { caption },
-            { filename: media.fileName || 'document', contentType: media.mimetype },
+            {
+              filename: media.fileName || 'document',
+              contentType: media.mimetype,
+            },
           );
         }
+        forwardedCount += 1;
       } catch (error) {
         console.error('Message forwarding failed:', error.message);
       }
@@ -196,7 +307,14 @@ if (process.env.PORT) {
     .createServer((req, res) => {
       if (req.url === '/health') {
         res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ ok: true, service: 'wa-tg-bridge' }));
+        res.end(
+          JSON.stringify({
+            ok: true,
+            service: 'wa-tg-bridge',
+            whatsapp: waState,
+            forwarded: forwardedCount,
+          }),
+        );
         return;
       }
       res.writeHead(404, { 'content-type': 'text/plain' });
@@ -207,5 +325,6 @@ if (process.env.PORT) {
 
 start().catch((error) => {
   console.error('Start failed:', error.message);
+  waState = 'start_failed';
   scheduleReconnect(10000);
 });
