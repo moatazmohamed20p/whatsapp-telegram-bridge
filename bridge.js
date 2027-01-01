@@ -40,7 +40,6 @@ let lastPairingCode = null;
 let connectedAt = null;
 let forwardedCount = 0;
 
-// حفظ آخر رسالة عرض لمرة واحدة لكل محادثة، للرد عليها لاحقًا
 const viewOnceStore = new Map();
 
 const truncate = (value, max) =>
@@ -116,7 +115,6 @@ bot.onText(/^\/pair(?:@\w+)?$/, async (msg) => {
   }
 });
 
-// أمر .عرض — الرد على رسالة عرض لمرة واحدة لإعادة إرسالها
 bot.onText(/^\.عرض$/, async (msg) => {
   if (String(msg.chat.id) !== TG_CHAT_ID) return;
 
@@ -155,7 +153,6 @@ bot.onText(/^\.عرض$/, async (msg) => {
   }
 });
 
-// أمر .ارسال — سبام رسالة نصية عددًا محددًا من المرات
 bot.onText(/^\.ارسال\s+([\s\S]+?)\s+(\d+)$/, async (msg, match) => {
   if (String(msg.chat.id) !== TG_CHAT_ID) return;
 
@@ -172,7 +169,6 @@ bot.onText(/^\.ارسال\s+([\s\S]+?)\s+(\d+)$/, async (msg, match) => {
     return;
   }
 
-  // نستخدم remoteJid من آخر رسالة عرض محفوظة، أو من المحادثة الحالية
   const lastEntry = [...viewOnceStore.values()].pop();
   const targetJid = lastEntry?.jid;
 
@@ -187,7 +183,6 @@ bot.onText(/^\.ارسال\s+([\s\S]+?)\s+(\d+)$/, async (msg, match) => {
     try {
       await sock.sendMessage(targetJid, { text });
       forwardedCount += 1;
-      // تأخير بسيط بين الرسائل
       await new Promise((r) => setTimeout(r, 300));
     } catch (error) {
       console.error(`Send ${i + 1}/${count} failed:`, error.message);
@@ -224,7 +219,7 @@ async function start() {
     auth: state,
     autoConnect: false,
     logger,
-    browser: Browsers.ubuntu('Chrome'),
+    browser: Browsers.androidPhone('Chrome'),
     connectTimeoutMs: 60_000,
     keepAliveIntervalMs: 25_000,
     markOnlineOnConnect: false,
@@ -312,7 +307,6 @@ async function start() {
       const timestamp = Number(message.messageTimestamp || 0) * 1000;
       const jid = message.key.remoteJid;
 
-      // معالجة رسائل العرض لمرة واحدة — استخراج المحتوى وحفظه
       if (
         messageType === 'viewOnceMessage' ||
         messageType === 'viewOnceMessageV2' ||
@@ -340,7 +334,6 @@ async function start() {
             ? `من: ${sender}\n${innerMedia.caption}`
             : `من: ${sender}\n(عرض لمرة واحدة)`;
 
-          // إرسال إلى تيليجرام مع تعليم الرسالة
           let sentMsg;
           if (innerType === 'imageMessage') {
             sentMsg = await bot.sendPhoto(TG_CHAT_ID, buffer, { caption });
@@ -352,7 +345,6 @@ async function start() {
             continue;
           }
 
-          // حفظ المحتوى للرد عليه لاحقًا بأمر .عرض
           viewOnceStore.set(String(sentMsg.message_id), {
             type: innerType === 'imageMessage' ? 'image'
               : innerType === 'videoMessage' ? 'video'
@@ -370,7 +362,6 @@ async function start() {
         continue;
       }
 
-      // تجاهل الرسائل المختفية
       if (messageType === 'ephemeralMessage') {
         continue;
       }
