@@ -305,7 +305,7 @@ async function start() {
 if (process.env.PORT) {
   http
     .createServer((req, res) => {
-      if (req.url === '/health') {
+      if (req.url === '/health' || req.url === '/') {
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(
           JSON.stringify({
