@@ -43,10 +43,23 @@ let forwardedCount = 0;
 const truncate = (value, max) =>
   value.length > max ? `${value.slice(0, max - 1)}…` : value;
 
-async function sendText(text) {
+async function sendText(text, options = {}) {
   for (let i = 0; i < text.length; i += 4000) {
-    await bot.sendMessage(TG_CHAT_ID, text.slice(i, i + 4000));
+    await bot.sendMessage(TG_CHAT_ID, text.slice(i, i + 4000), options);
   }
+}
+
+async function sendPairingCode(code) {
+  await sendText(
+    [
+      'كود ربط واتساب، اضغط عليه للنسخ:',
+      '',
+      `\`${code}\``,
+      '',
+      'واتساب > الأجهزة المرتبطة > ربط جهاز > الربط برقم الهاتف بدلًا من ذلك',
+    ].join('\n'),
+    { parse_mode: 'Markdown' },
+  );
 }
 
 function statusText() {
@@ -88,9 +101,7 @@ bot.onText(/^\/pair(?:@\w+)?$/, async (msg) => {
   if (waState === 'connected') {
     await sendText('واتساب متصل بالفعل.').catch(() => {});
   } else if (lastPairingCode) {
-    await sendText(
-      `كود ربط واتساب: ${lastPairingCode}\n\nواتساب > الأجهزة المرتبطة > ربط جهاز > الربط برقم الهاتف بدلًا من ذلك`,
-    ).catch(() => {});
+    await sendPairingCode(lastPairingCode).catch(() => {});
   } else {
     await sendText('لسه مفيش كود ربط جاهز. استنى ثواني وجرّب /status.').catch(() => {});
   }
@@ -148,9 +159,7 @@ async function start() {
             const code = await sock.requestPairingCode(WA_PHONE);
             lastPairingCode = code;
             console.log(`PAIRING_CODE=${code}`);
-            await sendText(
-              `كود ربط واتساب: ${code}\n\nواتساب > الأجهزة المرتبطة > ربط جهاز > الربط برقم الهاتف بدلًا من ذلك`,
-            ).catch(() => {});
+            await sendPairingCode(code).catch(() => {});
           } catch (error) {
             pairingRequested = false;
             console.error('Pairing code request failed:', error.message);
