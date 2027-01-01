@@ -4,7 +4,7 @@ import makeWASocket, {
   downloadMediaMessage,
   getContentType,
   useMultiFileAuthState,
-  fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
 import TelegramBot from 'node-telegram-bot-api';
@@ -91,7 +91,7 @@ bot.onText(/^\/(start|help)(?:@\w+)?$/, async (msg) => {
       '',
       'الرسائل العادية اللي توصل واتساب هتتبعت هنا.',
       '',
-      'للرد على رسالة عرض لمرة واحدة في واتساب:',
+      'للرد على رسالة عرض لمرة واحدة:',
       'اعمل reply على رسالة الصورة/الفيديو في تيليجرام واكتب .عرض',
     ].join('\n'),
   ).catch(() => {});
@@ -174,7 +174,7 @@ async function start() {
 
   let waVersion = undefined;
   try {
-    const result = await fetchLatestBaileysVersion();
+    const result = await fetchLatestWaWebVersion();
     if (result && result.version) waVersion = result.version;
   } catch (e) {
     console.error('Version fetch failed, using default:', e.message);
