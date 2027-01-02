@@ -4,7 +4,7 @@ import makeWASocket, {
   downloadMediaMessage,
   getContentType,
   useMultiFileAuthState,
-} from '@redxmini/redx-baileys';
+} from '@qadeerxd/baileys';
 import pino from 'pino';
 import TelegramBot from 'node-telegram-bot-api';
 import { HttpsProxyAgent } from 'https-proxy-agent';
@@ -105,6 +105,7 @@ function statusText() {
     `الحالة: ${waState}`,
     `الرقم: ${WA_PHONE || 'غير محدد'}`,
     `رسائل اتبعتت: ${forwardedCount}`,
+    `عروض محفوظة: ${viewOnceStore.size}`,
   ];
   if (connectedAt) lines.push(`متصل من: ${connectedAt.toLocaleString('ar-EG')}`);
   if (lastPairingCode && waState !== 'connected') {
