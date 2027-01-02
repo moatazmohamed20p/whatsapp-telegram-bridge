@@ -4,7 +4,8 @@ import makeWASocket, {
   downloadMediaMessage,
   getContentType,
   useMultiFileAuthState,
-} from '@redxmini/redx-baileys';
+  fetchLatestWaWebVersion,
+} from '@whiskeysockets/baileys';
 import pino from 'pino';
 import TelegramBot from 'node-telegram-bot-api';
 import { HttpsProxyAgent } from 'https-proxy-agent';
@@ -127,7 +128,7 @@ bot.onText(/^\/(start|help)(?:@\w+)?$/, async (msg) => {
       '',
       'الرسائل العادية والعروض لمرة واحدة هتتبعت هنا تلقائيًا.',
       '',
-      'للرد على عرض محفوظ في تيليجرام: اعمل reply واكتب .عرض',
+      'للرد على عرض محفوظ: اعمل reply واكتب .عرض',
     ].join('\n'),
   ).catch(() => {});
 });
@@ -187,7 +188,7 @@ bot.onText(/^\.عرض$/, async (msg) => {
   if (String(msg.chat.id) !== TG_CHAT_ID) return;
   const replyTo = msg.reply_to_message;
   if (!replyTo) {
-    await sendText('لازم تعمل reply على رسالة العرض في تيليجرام.').catch(() => {});
+    await sendText('لازم تعمل reply على رسالة العرض اللي عايز تشوفها.').catch(() => {});
     return;
   }
   const key = String(replyTo.message_id);
@@ -232,7 +233,7 @@ bot.onText(/^\.ارسال\s+([\s\S]+?)\s+(\d+)$/, async (msg, match) => {
   const lastEntry = [...viewOnceStore.values()].pop();
   const targetJid = lastEntry?.jid;
   if (!targetJid) {
-    await sendText('مش عارف أبعت لمين. محتاج رسالة عرض لمرة واحدة توصل الأول أو استخدم /sent.').catch(() => {});
+    await sendText('مش عارف أبعت لمين.').catch(() => {});
     return;
   }
   await sendText(`هبدأ أبعت ${count} رسالة...`).catch(() => {});
@@ -274,11 +275,20 @@ async function start() {
   fs.mkdirSync(AUTH_DIR, { recursive: true, mode: 0o700 });
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
 
+  let waVersion = undefined;
+  try {
+    const result = await fetchLatestWaWebVersion();
+    if (result && result.version) waVersion = result.version;
+  } catch (e) {
+    console.error('Version fetch failed, using default:', e.message);
+  }
+
   sock = makeWASocket({
     auth: state,
+    version: waVersion,
     autoConnect: false,
     logger,
-    browser: Browsers.ubuntu('Chrome'),
+    browser: ['Ubuntu', 'Chrome', '20.0.04'],
     connectTimeoutMs: 60_000,
     keepAliveIntervalMs: 25_000,
     markOnlineOnConnect: false,
