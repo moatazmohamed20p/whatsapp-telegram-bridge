@@ -4,7 +4,7 @@ import makeWASocket, {
   downloadMediaMessage,
   getContentType,
   useMultiFileAuthState,
-} from '@whiskeysockets/baileys';
+} from '@redxmini/redx-baileys';
 import pino from 'pino';
 import TelegramBot from 'node-telegram-bot-api';
 import { HttpsProxyAgent } from 'https-proxy-agent';
@@ -127,7 +127,7 @@ bot.onText(/^\/(start|help)(?:@\w+)?$/, async (msg) => {
       '',
       'الرسائل العادية والعروض لمرة واحدة هتتبعت هنا تلقائيًا.',
       '',
-      'للرد على عرض محفوظ: اعمل reply واكتب .عرض',
+      'للرد على عرض محفوظ في تيليجرام: اعمل reply واكتب .عرض',
     ].join('\n'),
   ).catch(() => {});
 });
@@ -187,7 +187,7 @@ bot.onText(/^\.عرض$/, async (msg) => {
   if (String(msg.chat.id) !== TG_CHAT_ID) return;
   const replyTo = msg.reply_to_message;
   if (!replyTo) {
-    await sendText('لازم تعمل reply على رسالة العرض اللي عايز تشوفها.').catch(() => {});
+    await sendText('لازم تعمل reply على رسالة العرض في تيليجرام.').catch(() => {});
     return;
   }
   const key = String(replyTo.message_id);
@@ -232,7 +232,7 @@ bot.onText(/^\.ارسال\s+([\s\S]+?)\s+(\d+)$/, async (msg, match) => {
   const lastEntry = [...viewOnceStore.values()].pop();
   const targetJid = lastEntry?.jid;
   if (!targetJid) {
-    await sendText('مش عارف أبعت لمين.').catch(() => {});
+    await sendText('مش عارف أبعت لمين. محتاج رسالة عرض لمرة واحدة توصل الأول أو استخدم /sent.').catch(() => {});
     return;
   }
   await sendText(`هبدأ أبعت ${count} رسالة...`).catch(() => {});
