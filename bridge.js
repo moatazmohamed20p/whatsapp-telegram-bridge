@@ -4,7 +4,6 @@ import makeWASocket, {
   downloadMediaMessage,
   getContentType,
   useMultiFileAuthState,
-  fetchLatestWaWebVersion,
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
 import TelegramBot from 'node-telegram-bot-api';
@@ -30,22 +29,19 @@ const proxyUrl =
   process.env.HTTP_PROXY ||
   process.env.http_proxy;
 
-const bot = new TelegramBot(TG_TOKEN, { polling: false });
+const bot = new TelegramBot(TG_TOKEN, { polling: true });
 const logger = pino({ level: 'silent' });
 
 let sock = null;
 let waState = 'starting';
 let pairingRequested = false;
-let pairingTimer = null;
 let reconnectTimer = null;
 let lastPairingCode = null;
+let pairingCodeAt = 0;
+let pairingPromise = null;
+let starting = false;
 let connectedAt = null;
 let forwardedCount = 0;
-let lastPairingAttempt = 0;
-let pairingBackoffMs = 0;
-let telegramPolling = false;
-
-const viewOnceStore = new Map();
 
 const truncate = (value, max) =>
   value.length > max ? `${value.slice(0, max - 1)}…` : value;
@@ -67,13 +63,33 @@ async function sendPairingCode(code) {
   );
 }
 
+async function requestPairingCode(force = false) {
+  if (!WA_PHONE || !sock || sock.authState.creds.registered) return null;
+  const fresh = lastPairingCode && Date.now() - pairingCodeAt < 50_000;
+  if (fresh && !force) return lastPairingCode;
+  if (pairingPromise) return pairingPromise;
+  pairingPromise = (async () => {
+    const code = await sock.requestPairingCode(WA_PHONE);
+    lastPairingCode = code;
+    pairingCodeAt = Date.now();
+    pairingRequested = true;
+    console.log(`PAIRING_CODE=${code}`);
+    await sendPairingCode(code).catch(() => {});
+    return code;
+  })();
+  try {
+    return await pairingPromise;
+  } finally {
+    pairingPromise = null;
+  }
+}
+
 function statusText() {
   const lines = [
     'حالة جسر واتساب',
     `الحالة: ${waState}`,
     `الرقم: ${WA_PHONE || 'غير محدد'}`,
     `رسائل اتبعتت: ${forwardedCount}`,
-    `رسائل عرض محفوظة: ${viewOnceStore.size}`,
   ];
   if (connectedAt) lines.push(`متصل من: ${connectedAt.toLocaleString('ar-EG')}`);
   if (lastPairingCode && waState !== 'connected') {
@@ -93,9 +109,6 @@ bot.onText(/^\/(start|help)(?:@\w+)?$/, async (msg) => {
       '/help - المساعدة',
       '',
       'الرسائل العادية اللي توصل واتساب هتتبعت هنا.',
-      '',
-      'للرد على رسالة عرض لمرة واحدة:',
-      'اعمل reply على رسالة الصورة/الفيديو في تيليجرام واكتب .عرض',
     ].join('\n'),
   ).catch(() => {});
 });
@@ -109,53 +122,20 @@ bot.onText(/^\/pair(?:@\w+)?$/, async (msg) => {
   if (String(msg.chat.id) !== TG_CHAT_ID) return;
   if (waState === 'connected') {
     await sendText('واتساب متصل بالفعل.').catch(() => {});
-  } else if (lastPairingCode) {
-    await sendPairingCode(lastPairingCode).catch(() => {});
-  } else {
-    await sendText('لسه مفيش كود ربط جاهز. استنى ثواني وجرّب /status.').catch(() => {});
-  }
-});
-
-bot.onText(/^\.عرض$/, async (msg) => {
-  if (String(msg.chat.id) !== TG_CHAT_ID) return;
-
-  const replyTo = msg.reply_to_message;
-  if (!replyTo) {
-    await sendText('لازم تعمل reply على رسالة العرض اللي عايز تشوفها.').catch(() => {});
     return;
   }
-
-  const key = String(replyTo.message_id);
-  const stored = viewOnceStore.get(key);
-
-  if (!stored) {
-    await sendText('مفيش عرض محفوظ لهذه الرسالة.').catch(() => {});
-    return;
-  }
-
   try {
-    if (stored.type === 'image') {
-      await bot.sendPhoto(TG_CHAT_ID, stored.buffer, {
-        caption: stored.caption || '(عرض لمرة واحدة)',
-      });
-    } else if (stored.type === 'video') {
-      await bot.sendVideo(TG_CHAT_ID, stored.buffer, {
-        caption: stored.caption || '(عرض لمرة واحدة)',
-      });
-    } else if (stored.type === 'audio') {
-      await bot.sendAudio(TG_CHAT_ID, stored.buffer, {
-        caption: stored.caption || '(عرض لمرة واحدة)',
-      });
+    const code = await requestPairingCode(true);
+    if (!code) {
+      await sendText('لسه الاتصال بيجهز. استنى ثواني وجرّب /pair تاني.').catch(() => {});
     }
-    forwardedCount += 1;
   } catch (error) {
-    console.error('View once resend failed:', error.message);
-    await sendText(`فشل إعادة إرسال العرض: ${error.message}`).catch(() => {});
+    console.error('Pairing code request failed:', error.message);
+    await sendText('حصل خطأ أثناء إنشاء كود الربط. جرّب /pair بعد ثواني.').catch(() => {});
   }
 });
 
 bot.on('polling_error', (error) => {
-  if (error.code === 'ETELEGRAM' && error.message.includes('409')) return;
   console.error('Telegram polling error:', error.message);
 });
 
@@ -172,24 +152,17 @@ function scheduleReconnect(delay = 5000) {
 }
 
 async function start() {
+  if (starting) return;
+  starting = true;
   waState = 'connecting';
   fs.mkdirSync(AUTH_DIR, { recursive: true, mode: 0o700 });
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
 
-  let waVersion = undefined;
-  try {
-    const result = await fetchLatestWaWebVersion();
-    if (result && result.version) waVersion = result.version;
-  } catch (e) {
-    console.error('Version fetch failed, using default:', e.message);
-  }
-
   sock = makeWASocket({
     auth: state,
-    version: waVersion,
     autoConnect: false,
     logger,
-    browser: ['Ubuntu', 'Chrome', '20.0.04'],
+    browser: Browsers.ubuntu('Chrome'),
     connectTimeoutMs: 60_000,
     keepAliveIntervalMs: 25_000,
     markOnlineOnConnect: false,
@@ -210,33 +183,11 @@ async function start() {
     if (qr && !sock.authState.creds.registered) {
       waState = 'waiting_pairing';
       if (WA_PHONE) {
-        if (!pairingRequested) {
-          pairingRequested = true;
-          if (pairingTimer) clearTimeout(pairingTimer);
-          const now = Date.now();
-          const wait = Math.max(2500, pairingBackoffMs - (now - lastPairingAttempt));
-          pairingTimer = setTimeout(async () => {
-            pairingTimer = null;
-            lastPairingAttempt = Date.now();
-            try {
-              const code = await sock.requestPairingCode(WA_PHONE);
-              lastPairingCode = code;
-              pairingBackoffMs = 0;
-              console.log(`PAIRING_CODE=${code}`);
-              await sendPairingCode(code).catch(() => {});
-            } catch (error) {
-              pairingRequested = false;
-              const msg = error.message || '';
-              if (msg.includes('rate-overlimit')) {
-                pairingBackoffMs = 60_000;
-              } else if (msg.includes('bad-request')) {
-                pairingBackoffMs = 15_000;
-              } else {
-                pairingBackoffMs = 5_000;
-              }
-              console.error('Pairing code request failed:', msg);
-            }
-          }, wait);
+        try {
+          await requestPairingCode(false);
+        } catch (error) {
+          pairingRequested = false;
+          console.error('Pairing code request failed:', error.message);
         }
       } else {
         await QRCode.toFile('./qr.png', qr, { width: 720, margin: 2 });
@@ -248,12 +199,7 @@ async function start() {
       waState = 'connected';
       connectedAt = new Date();
       pairingRequested = false;
-      if (pairingTimer) {
-        clearTimeout(pairingTimer);
-        pairingTimer = null;
-      }
       lastPairingCode = null;
-      pairingBackoffMs = 0;
       console.log('CONNECTED');
       await sendText('تم ربط واتساب بنجاح. الرسائل العادية هتوصل هنا.').catch(() => {});
     }
@@ -262,20 +208,21 @@ async function start() {
       const statusCode = lastDisconnect?.error?.output?.statusCode;
       console.log(`DISCONNECTED status=${statusCode || 'unknown'}`);
       pairingRequested = false;
-      if (pairingTimer) {
-        clearTimeout(pairingTimer);
-        pairingTimer = null;
-      }
 
       if (statusCode === DisconnectReason.loggedOut) {
         waState = 'logged_out';
         console.error('Logged out. A fresh pairing is required.');
-        await sendText('واتساب فصل الربط. محتاج كود ربط جديد بعد إعادة تشغيل الخدمة.').catch(() => {});
+        await sendText('واتساب فصل الربط. هجهز كود ربط جديد تلقائيًا.').catch(() => {});
+        try { fs.rmSync(AUTH_DIR, { recursive: true, force: true }); } catch {}
+        lastPairingCode = null;
+        pairingCodeAt = 0;
+        scheduleReconnect(3000);
         return;
       }
 
       if (statusCode === DisconnectReason.restartRequired) {
         waState = 'restarting';
+        scheduleReconnect(1000);
         return;
       }
 
@@ -294,73 +241,22 @@ async function start() {
       const messageType = getContentType(message.message);
       if (!messageType) continue;
 
+      // Privacy: never extract or forward view-once or disappearing content.
+      if (
+        messageType === 'viewOnceMessage' ||
+        messageType === 'viewOnceMessageV2' ||
+        messageType === 'viewOnceMessageV2Extension' ||
+        messageType === 'ephemeralMessage'
+      ) {
+        continue;
+      }
+
       const sender =
         message.pushName ||
         message.key.participant ||
         message.key.remoteJid ||
         'Unknown';
       const timestamp = Number(message.messageTimestamp || 0) * 1000;
-      const jid = message.key.remoteJid;
-
-      if (
-        messageType === 'viewOnceMessage' ||
-        messageType === 'viewOnceMessageV2' ||
-        messageType === 'viewOnceMessageV2Extension'
-      ) {
-        try {
-          const inner =
-            message.message[messageType]?.message ||
-            message.message[messageType];
-
-          if (!inner) continue;
-
-          const innerType = getContentType(inner);
-          if (!innerType) continue;
-
-          const innerMedia = inner[innerType];
-          const buffer = await downloadMediaMessage(
-            message,
-            'buffer',
-            {},
-            { logger, reuploadRequest: sock.updateMediaMessage },
-          );
-
-          const caption = innerMedia?.caption
-            ? `من: ${sender}\n${innerMedia.caption}`
-            : `من: ${sender}\n(عرض لمرة واحدة)`;
-
-          let sentMsg;
-          if (innerType === 'imageMessage') {
-            sentMsg = await bot.sendPhoto(TG_CHAT_ID, buffer, { caption });
-          } else if (innerType === 'videoMessage') {
-            sentMsg = await bot.sendVideo(TG_CHAT_ID, buffer, { caption });
-          } else if (innerType === 'audioMessage') {
-            sentMsg = await bot.sendAudio(TG_CHAT_ID, buffer, { caption });
-          } else {
-            continue;
-          }
-
-          viewOnceStore.set(String(sentMsg.message_id), {
-            type: innerType === 'imageMessage' ? 'image'
-              : innerType === 'videoMessage' ? 'video'
-              : 'audio',
-            buffer,
-            caption,
-            jid,
-            savedAt: Date.now(),
-          });
-
-          forwardedCount += 1;
-        } catch (error) {
-          console.error('View once forward failed:', error.message);
-        }
-        continue;
-      }
-
-      if (messageType === 'ephemeralMessage') {
-        continue;
-      }
-
       const header = [
         `من: ${sender}`,
         `النوع: ${messageType}`,
@@ -441,7 +337,11 @@ async function start() {
     }
   });
 
-  await sock.connect();
+  try {
+    await sock.connect();
+  } finally {
+    starting = false;
+  }
 }
 
 if (process.env.PORT) {
@@ -455,7 +355,6 @@ if (process.env.PORT) {
             service: 'wa-tg-bridge',
             whatsapp: waState,
             forwarded: forwardedCount,
-            viewOnceCached: viewOnceStore.size,
           }),
         );
         return;
