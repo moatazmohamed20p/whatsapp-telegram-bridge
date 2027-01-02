@@ -1,6 +1,6 @@
 {
   "dependencies": {
-    "@redxmini/redx-baileys": "^7.0.0-rc15",
+    "@qadeerxd/baileys": "^7.0.0-rc18",
     "https-proxy-agent": "^9.1.2",
     "node-telegram-bot-api": "^0.66.0",
     "pino": "^9.0.0",
