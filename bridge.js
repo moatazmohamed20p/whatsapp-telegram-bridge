@@ -138,7 +138,7 @@ bot.onText(/^\/pair(?:@\w+)?$/, async (msg) => {
     }
   } catch (error) {
     console.error('Pairing code request failed:', error.message);
-    await sendText('حصل خطأ أثناء إنشاء كود الربط. جرّب /pair بعد ثواني.').catch(() => {});
+    await sendText(`حصل خطأ أثناء إنشاء كود الربط: ${error.message}`).catch(() => {});
   }
 });
 
