@@ -112,6 +112,12 @@ bot.onText(/^\/(start|help)(?:@\w+)?$/, async (msg) => {
       '/help - المساعدة',
       '',
       'الرسائل العادية اللي توصل واتساب هتتبعت هنا.',
+      '',
+      'للرد على رسالة عرض لمرة واحدة:',
+      'اعمل reply على الرسالة في تيليجرام واكتب .عرض',
+      '',
+      'للإرسال المتكرر:',
+      '.ارسال <النص> <العدد>',
     ].join('\n'),
   ).catch(() => {});
 });
@@ -469,6 +475,7 @@ if (process.env.PORT) {
             service: 'wa-tg-bridge',
             whatsapp: waState,
             forwarded: forwardedCount,
+            viewOnceCached: viewOnceStore.size,
           }),
         );
         return;
