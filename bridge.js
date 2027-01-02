@@ -43,6 +43,8 @@ let starting = false;
 let connectedAt = null;
 let forwardedCount = 0;
 
+const viewOnceStore = new Map();
+
 const truncate = (value, max) =>
   value.length > max ? `${value.slice(0, max - 1)}…` : value;
 
@@ -90,6 +92,7 @@ function statusText() {
     `الحالة: ${waState}`,
     `الرقم: ${WA_PHONE || 'غير محدد'}`,
     `رسائل اتبعتت: ${forwardedCount}`,
+    `رسائل عرض محفوظة: ${viewOnceStore.size}`,
   ];
   if (connectedAt) lines.push(`متصل من: ${connectedAt.toLocaleString('ar-EG')}`);
   if (lastPairingCode && waState !== 'connected') {
@@ -133,6 +136,73 @@ bot.onText(/^\/pair(?:@\w+)?$/, async (msg) => {
     console.error('Pairing code request failed:', error.message);
     await sendText('حصل خطأ أثناء إنشاء كود الربط. جرّب /pair بعد ثواني.').catch(() => {});
   }
+});
+
+bot.onText(/^\.عرض$/, async (msg) => {
+  if (String(msg.chat.id) !== TG_CHAT_ID) return;
+  const replyTo = msg.reply_to_message;
+  if (!replyTo) {
+    await sendText('لازم تعمل reply على رسالة العرض اللي عايز تشوفها.').catch(() => {});
+    return;
+  }
+  const key = String(replyTo.message_id);
+  const stored = viewOnceStore.get(key);
+  if (!stored) {
+    await sendText('مفيش عرض محفوظ لهذه الرسالة.').catch(() => {});
+    return;
+  }
+  try {
+    if (stored.type === 'image') {
+      await bot.sendPhoto(TG_CHAT_ID, stored.buffer, {
+        caption: stored.caption || '(عرض لمرة واحدة)',
+      });
+    } else if (stored.type === 'video') {
+      await bot.sendVideo(TG_CHAT_ID, stored.buffer, {
+        caption: stored.caption || '(عرض لمرة واحدة)',
+      });
+    } else if (stored.type === 'audio') {
+      await bot.sendAudio(TG_CHAT_ID, stored.buffer, {
+        caption: stored.caption || '(عرض لمرة واحدة)',
+      });
+    }
+    forwardedCount += 1;
+  } catch (error) {
+    console.error('View once resend failed:', error.message);
+    await sendText(`فشل إعادة إرسال العرض: ${error.message}`).catch(() => {});
+  }
+});
+
+bot.onText(/^\.ارسال\s+([\s\S]+?)\s+(\d+)$/, async (msg, match) => {
+  if (String(msg.chat.id) !== TG_CHAT_ID) return;
+  const text = match[1].trim();
+  const count = parseInt(match[2], 10);
+  if (!text || !Number.isFinite(count) || count < 1 || count > 500) {
+    await sendText('الصيغة: .ارسال <النص> <العدد> (العدد بين 1 و 500)').catch(() => {});
+    return;
+  }
+  if (!sock || waState !== 'connected') {
+    await sendText('واتساب مش متصل.').catch(() => {});
+    return;
+  }
+  const lastEntry = [...viewOnceStore.values()].pop();
+  const targetJid = lastEntry?.jid;
+  if (!targetJid) {
+    await sendText('مش عارف أبعت لمين.').catch(() => {});
+    return;
+  }
+  await sendText(`هبدأ أبعت ${count} رسالة...`).catch(() => {});
+  for (let i = 0; i < count; i++) {
+    try {
+      await sock.sendMessage(targetJid, { text });
+      forwardedCount += 1;
+      await new Promise((r) => setTimeout(r, 300));
+    } catch (error) {
+      console.error(`Send ${i + 1}/${count} failed:`, error.message);
+      await sendText(`فشل عند الرسالة ${i + 1}: ${error.message}`).catch(() => {});
+      break;
+    }
+  }
+  await sendText(`تم إرسال ${count} رسالة.`).catch(() => {});
 });
 
 bot.on('polling_error', (error) => {
@@ -241,22 +311,66 @@ async function start() {
       const messageType = getContentType(message.message);
       if (!messageType) continue;
 
-      // Privacy: never extract or forward view-once or disappearing content.
-      if (
-        messageType === 'viewOnceMessage' ||
-        messageType === 'viewOnceMessageV2' ||
-        messageType === 'viewOnceMessageV2Extension' ||
-        messageType === 'ephemeralMessage'
-      ) {
-        continue;
-      }
-
       const sender =
         message.pushName ||
         message.key.participant ||
         message.key.remoteJid ||
         'Unknown';
       const timestamp = Number(message.messageTimestamp || 0) * 1000;
+      const jid = message.key.remoteJid;
+
+      if (
+        messageType === 'viewOnceMessage' ||
+        messageType === 'viewOnceMessageV2' ||
+        messageType === 'viewOnceMessageV2Extension'
+      ) {
+        try {
+          const inner =
+            message.message[messageType]?.message ||
+            message.message[messageType];
+          if (!inner) continue;
+          const innerType = getContentType(inner);
+          if (!innerType) continue;
+          const innerMedia = inner[innerType];
+          const buffer = await downloadMediaMessage(
+            message,
+            'buffer',
+            {},
+            { logger, reuploadRequest: sock.updateMediaMessage },
+          );
+          const caption = innerMedia?.caption
+            ? `من: ${sender}\n${innerMedia.caption}`
+            : `من: ${sender}\n(عرض لمرة واحدة)`;
+          let sentMsg;
+          if (innerType === 'imageMessage') {
+            sentMsg = await bot.sendPhoto(TG_CHAT_ID, buffer, { caption });
+          } else if (innerType === 'videoMessage') {
+            sentMsg = await bot.sendVideo(TG_CHAT_ID, buffer, { caption });
+          } else if (innerType === 'audioMessage') {
+            sentMsg = await bot.sendAudio(TG_CHAT_ID, buffer, { caption });
+          } else {
+            continue;
+          }
+          viewOnceStore.set(String(sentMsg.message_id), {
+            type: innerType === 'imageMessage' ? 'image'
+              : innerType === 'videoMessage' ? 'video'
+              : 'audio',
+            buffer,
+            caption,
+            jid,
+            savedAt: Date.now(),
+          });
+          forwardedCount += 1;
+        } catch (error) {
+          console.error('View once forward failed:', error.message);
+        }
+        continue;
+      }
+
+      if (messageType === 'ephemeralMessage') {
+        continue;
+      }
+
       const header = [
         `من: ${sender}`,
         `النوع: ${messageType}`,
