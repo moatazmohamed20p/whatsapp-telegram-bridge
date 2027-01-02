@@ -4,8 +4,7 @@ import makeWASocket, {
   downloadMediaMessage,
   getContentType,
   useMultiFileAuthState,
-  fetchLatestWaWebVersion,
-} from '@whiskeysockets/baileys';
+} from '@redxmini/redx-baileys';
 import pino from 'pino';
 import TelegramBot from 'node-telegram-bot-api';
 import { HttpsProxyAgent } from 'https-proxy-agent';
@@ -106,7 +105,6 @@ function statusText() {
     `الحالة: ${waState}`,
     `الرقم: ${WA_PHONE || 'غير محدد'}`,
     `رسائل اتبعتت: ${forwardedCount}`,
-    `عروض محفوظة: ${viewOnceStore.size}`,
   ];
   if (connectedAt) lines.push(`متصل من: ${connectedAt.toLocaleString('ar-EG')}`);
   if (lastPairingCode && waState !== 'connected') {
@@ -127,8 +125,6 @@ bot.onText(/^\/(start|help)(?:@\w+)?$/, async (msg) => {
       '/sent <الرقم> <النص> <العدد> - إرسال رسالة لرقم محدد عدة مرات',
       '',
       'الرسائل العادية والعروض لمرة واحدة هتتبعت هنا تلقائيًا.',
-      '',
-      'للرد على عرض محفوظ: اعمل reply واكتب .عرض',
     ].join('\n'),
   ).catch(() => {});
 });
@@ -182,40 +178,6 @@ bot.onText(/^\/sent\s+(\d+)\s+([\s\S]+?)\s+(\d+)$/, async (msg, match) => {
     }
   }
   await sendText(`تم إرسال ${count} رسالة إلى ${phone}.`).catch(() => {});
-});
-
-bot.onText(/^\.عرض$/, async (msg) => {
-  if (String(msg.chat.id) !== TG_CHAT_ID) return;
-  const replyTo = msg.reply_to_message;
-  if (!replyTo) {
-    await sendText('لازم تعمل reply على رسالة العرض اللي عايز تشوفها.').catch(() => {});
-    return;
-  }
-  const key = String(replyTo.message_id);
-  const stored = viewOnceStore.get(key);
-  if (!stored) {
-    await sendText('مفيش عرض محفوظ لهذه الرسالة.').catch(() => {});
-    return;
-  }
-  try {
-    if (stored.type === 'image') {
-      await bot.sendPhoto(TG_CHAT_ID, stored.buffer, {
-        caption: stored.caption || '(عرض لمرة واحدة)',
-      });
-    } else if (stored.type === 'video') {
-      await bot.sendVideo(TG_CHAT_ID, stored.buffer, {
-        caption: stored.caption || '(عرض لمرة واحدة)',
-      });
-    } else if (stored.type === 'audio') {
-      await bot.sendAudio(TG_CHAT_ID, stored.buffer, {
-        caption: stored.caption || '(عرض لمرة واحدة)',
-      });
-    }
-    forwardedCount += 1;
-  } catch (error) {
-    console.error('View once resend failed:', error.message);
-    await sendText(`فشل إعادة إرسال العرض: ${error.message}`).catch(() => {});
-  }
 });
 
 bot.onText(/^\.ارسال\s+([\s\S]+?)\s+(\d+)$/, async (msg, match) => {
@@ -275,20 +237,11 @@ async function start() {
   fs.mkdirSync(AUTH_DIR, { recursive: true, mode: 0o700 });
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
 
-  let waVersion = undefined;
-  try {
-    const result = await fetchLatestWaWebVersion();
-    if (result && result.version) waVersion = result.version;
-  } catch (e) {
-    console.error('Version fetch failed, using default:', e.message);
-  }
-
   sock = makeWASocket({
     auth: state,
-    version: waVersion,
     autoConnect: false,
     logger,
-    browser: ['Ubuntu', 'Chrome', '20.0.04'],
+    browser: Browsers.ubuntu('Chrome'),
     connectTimeoutMs: 60_000,
     keepAliveIntervalMs: 25_000,
     markOnlineOnConnect: false,
