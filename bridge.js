@@ -39,6 +39,7 @@ let reconnectTimer = null;
 let lastPairingCode = null;
 let pairingCodeAt = 0;
 let pairingPromise = null;
+let pairingBlockedUntil = 0;
 let starting = false;
 let connectedAt = null;
 let forwardedCount = 0;
@@ -67,15 +68,20 @@ async function requestPairingCode(force = false) {
   if (!WA_PHONE || !sock || sock.authState.creds.registered) return null;
   const fresh = lastPairingCode && Date.now() - pairingCodeAt < 50_000;
   if (fresh && !force) return lastPairingCode;
+  if (Date.now() < pairingBlockedUntil) {
+    throw new Error('rate-overlimit: استنى 10 دقائق من غير ما تطلب كود تاني');
+  }
   if (pairingPromise) return pairingPromise;
   pairingPromise = (async () => {
     await new Promise((resolve) => setTimeout(resolve, 3000));
     let code;
     try {
       code = await sock.requestPairingCode(WA_PHONE);
-    } catch {
-      await new Promise((resolve) => setTimeout(resolve, 5000));
-      code = await sock.requestPairingCode(WA_PHONE);
+    } catch (error) {
+      if (String(error.message).includes('rate-overlimit')) {
+        pairingBlockedUntil = Date.now() + 10 * 60_000;
+      }
+      throw error;
     }
     lastPairingCode = code;
     pairingCodeAt = Date.now();
